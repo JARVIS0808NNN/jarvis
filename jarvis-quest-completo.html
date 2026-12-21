@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="it"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>JARVIS Quest</title>
+<style>
+html,body{margin:0;min-height:100%;background:#000;color:#ff2a2a;font-family:system-ui,sans-serif}
+#info{position:relative;z-index:2;max-width:620px;margin:0 auto;padding:20px}
+h1{letter-spacing:.4em;font-weight:300;text-align:center}
+input,textarea,button{width:100%;box-sizing:border-box;margin:6px 0;padding:12px;font-size:16px;background:#1a0000;color:#ff8080;border:1px solid #ff2a2a;border-radius:6px}
+button{background:#400;color:#fff}
+#cv{position:fixed;inset:0;z-index:1;pointer-events:none}
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+</head><body>
+<div id="info">
+<h1>JARVIS</h1>
+<p id="msg">Caricamento…</p>
+<p>Chiave Groq (resta solo su questo visore):</p>
+<input id="key" type="password" placeholder="gsk_...">
+<button id="saveKey">Salva chiave</button>
+<button id="micOk">Autorizza microfono</button>
+<p>Memoria (puoi correggere o cancellare, poi salvare):</p>
+<textarea id="memTxt" rows="8"></textarea>
+<button id="saveMem">Salva memoria</button>
+</div>
+<canvas id="cv" style="display:none"></canvas>
+<script type="module">
+import * as THREE from 'three';
+import { ARButton } from 'three/addons/webxr/ARButton.js';
+const RED=0xff2a2a, MODEL='openai/gpt-oss-120b', API='https://api.groq.com/openai/v1/';
+const $=id=>document.getElementById(id);
+const LS=k=>{try{return localStorage.getItem(k)}catch(e){return null}};
+const SS=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}};
+let mem; try{mem=JSON.parse(LS('jv_mem'))}catch(e){}
+mem=mem||{personale:[],comportamentale:[],decisionale:[],profilo:[]};
+const saveMem=()=>{SS('jv_mem',JSON.stringify(mem));$('memTxt').value=JSON.stringify(mem,null,1);drawMem()};
+$('key').value=LS('jv_key')||'';
+$('saveKey').onclick=()=>{SS('jv_key',$('key').value.trim());$('msg').textContent='Chiave salvata.'};
+$('saveMem').onclick=()=>{try{mem=JSON.parse($('memTxt').value);saveMem();$('msg').textContent='Memoria salvata.'}catch(e){$('msg').textContent='Testo non valido: controlli virgole e virgolette.'}};
+$('micOk').onclick=async()=>{try{(await navigator.mediaDevices.getUserMedia({audio:true})).getTracks().forEach(t=>t.stop());$('msg').textContent='Microfono autorizzato.'}catch(e){$('msg').textContent='Microfono non autorizzato.'}};
+
+// ---- scena ----
+const renderer=new THREE.WebGLRenderer({antialias:true,alpha:true,canvas:$('cv')});
+renderer.setPixelRatio(devicePixelRatio);renderer.setSize(innerWidth,innerHeight);renderer.setClearColor(0,0);renderer.xr.enabled=true;
+const scene=new THREE.Scene(),camera=new THREE.PerspectiveCamera(70,innerWidth/innerHeight,.01,20);camera.position.set(0,1.4,.8);
+
+// cervello
+const brain=new THREE.Group();brain.position.set(0,1.35,-.9);scene.add(brain);
+{const N=260,R=.13,P=[],ga=Math.PI*(3-Math.sqrt(5));
+for(let i=0;i<N;i++){const y=1-i/(N-1)*2,r=Math.sqrt(1-y*y),t=ga*i;P.push(new THREE.Vector3(Math.cos(t)*r*R,y*R,Math.sin(t)*r*R))}
+brain.add(new THREE.Points(new THREE.BufferGeometry().setFromPoints(P),new THREE.PointsMaterial({color:RED,size:.008})));
+const S=[];for(let i=0;i<N;i++)for(let j=i+1;j<N;j++)if(P[i].distanceTo(P[j])<.042)S.push(P[i],P[j]);
+brain.add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(S),new THREE.LineBasicMaterial({color:RED,transparent:true,opacity:.45})))}
+
+// pannelli
+const panels=[],btns=[];
+function wrap(g,t,w){const o=[];let l='';for(const x of String(t).split(' ')){const s=l?l+' '+x:x;if(g.measureText(s).width>w&&l){o.push(l);l=x}else l=s}o.push(l);return o}
+function panel(title,x,y,z){
+ const c=document.createElement('canvas');c.width=640;c.height=400;const g=c.getContext('2d');
+ const tex=new THREE.CanvasTexture(c);
+ const m=new THREE.Mesh(new THREE.PlaneGeometry(.5,.3125),new THREE.MeshBasicMaterial({map:tex,transparent:true,side:THREE.DoubleSide}));
+ m.position.set(x,y,z);m.userData={g,tex,title,held:false};scene.add(m);panels.push(m);
+ m.draw=(rows,tail)=>{g.clearRect(0,0,640,400);g.fillStyle='rgba(20,0,0,.6)';g.fillRect(0,0,640,400);
+  g.strokeStyle='#ff2a2a';g.lineWidth=4;g.strokeRect(5,5,630,390);g.fillStyle='#ff2a2a';g.font='bold 30px system-ui';g.fillText(title,22,48);g.fillRect(22,60,596,2);
+  g.font='23px system-ui';let L=[];for(const[r,col]of rows)for(const s of wrap(g,r,596))L.push([s,col]);
+  const n=tail?9:9;if(L.length>n)L=L.slice(-n);L.forEach(([s,col],i)=>{g.fillStyle=col||'#ff9090';g.fillText(s,22,96+i*30)});tex.needsUpdate=true};
+ return m}
+function button(p,label,x,y,fn){
+ const c=document.createElement('canvas');c.width=256;c.height=96;const g=c.getContext('2d');
+ g.fillStyle='#ff2a2a';g.fillRect(0,0,256,96);g.fillStyle='#000';g.font='bold 34px system-ui';g.textAlign='center';g.fillText(label,128,60);
+ const b=new THREE.Mesh(new THREE.PlaneGeometry(.12,.045),new THREE.MeshBasicMaterial({map:new THREE.CanvasTexture(c)}));
+ b.position.set(x,y,.004);p.add(b);btns.push({b,fn})}
+const chatP=panel('JARVIS',-.35,1.4,-.75), memP=panel('MEMORIA',.35,1.4,-.75), stP=panel('STATO',0,1.0,-.65);
+const chat=[];let status='Pronto, Signore.';
+const drawChat=()=>chatP.draw(chat.map(m=>[(m.r=='u'?'Lei: ':'JARVIS: ')+m.t,m.r=='u'?'#ffffff':'#ff7070']),true);
+const drawSt=()=>stP.draw([[status,'#ffffff'],['Pizzichi un pannello per spostarlo.',''],['PARLA: tocchi, parli, tocchi ancora.','']]);
+function drawMem(){const R=[];for(const k in mem)for(const e of mem[k])R.push(['['+k[0].toUpperCase()+'] '+e.t+' ('+e.a+')','']);memP.draw(R.length?R:[['Nessun ricordo ancora.','']],true)}
+button(chatP,'PARLA',-.12,-.18,toggleRec);button(chatP,'SCRIVI',.12,-.18,openKb);
+button(memP,'DIMENTICA',0,-.18,()=>{for(const k of['profilo','decisionale','comportamentale','personale'])if(mem[k].length){mem[k].pop();break}saveMem()});
+const setStatus=s=>{status=s;drawSt()};
+
+// ---- cervello AI ----
+const sysPrompt=()=>'Lei è JARVIS, assistente personale del suo utente. Chiami l\'utente «Signore» e usi sempre il Lei. Risponda in italiano, in modo breve (massimo 3 frasi) perché verrà mostrato in un pannello 3D. Non può eseguire azioni (chiamate, messaggi, email, pagamenti): le proponga soltanto e chieda sempre consenso esplicito. Distingua i fatti dalle ipotesi e dica quando non è sicuro. Memoria attuale: '+JSON.stringify(mem)+'. Risponda SOLO con un JSON: {"risposta":"...","memoria":[{"livello":"personale|comportamentale|decisionale|profilo","testo":"...","affidabilita":"alta|media|bassa"}]}. In "memoria" metta solo fatti nuovi e duraturi detti dall\'utente (altrimenti lista vuota); le deduzioni vanno con affidabilità bassa o media.';
+async function ask(t){
+ const key=LS('jv_key');if(!key){reply('Signore, manca la chiave Groq: la inserisca nella pagina iniziale.');return}
+ chat.push({r:'u',t});drawChat();setStatus('Penso…');
+ try{
+  const r=await fetch(API+'chat/completions',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+key},
+   body:JSON.stringify({model:MODEL,temperature:.5,response_format:{type:'json_object'},messages:[{role:'system',content:sysPrompt()},...chat.slice(-10).map(m=>({role:m.r=='u'?'user':'assistant',content:m.t}))]})});
+  const j=await r.json();if(!r.ok)throw new Error(j.error&&j.error.message||r.status);
+  let o;try{o=JSON.parse(j.choices[0].message.content)}catch(e){o={risposta:j.choices[0].message.content,memoria:[]}}
+  for(const e of o.memoria||[]){const k=mem[e.livello]?e.livello:'personale';if(e.testo&&!mem[k].some(x=>x.t==e.testo))mem[k].push({t:e.testo,a:e.affidabilita||'media'})}
+  saveMem();reply(o.risposta||'…');
+ }catch(e){reply('Errore: '+e.message);}
+}
+function reply(t){chat.push({r:'j',t});drawChat();setStatus('Pronto, Signore.');
+ if('speechSynthesis' in window){const u=new SpeechSynthesisUtterance(t);u.lang='it-IT';speechSynthesis.cancel();speechSynthesis.speak(u)}}
+
+// ---- voce (Whisper su Groq) ----
+let rec=null,chunks=[];
+async function toggleRec(){
+ if(rec){rec.stop();return}
+ try{const s=await navigator.mediaDevices.getUserMedia({audio:true});chunks=[];rec=new MediaRecorder(s);
+  rec.ondataavailable=e=>chunks.push(e.data);
+  rec.onstop=async()=>{s.getTracks().forEach(t=>t.stop());rec=null;setStatus('Trascrivo…');
+   try{const f=new FormData();f.append('file',new Blob(chunks,{type:chunks[0]&&chunks[0].type||'audio/webm'}),'a.webm');f.append('model','whisper-large-v3-turbo');f.append('language','it');
+    const r=await fetch(API+'audio/transcriptions',{method:'POST',headers:{Authorization:'Bearer '+LS('jv_key')},body:f});const j=await r.json();
+    if(j.text&&j.text.trim())ask(j.text.trim());else setStatus('Non ho sentito nulla, Signore.')}catch(e){setStatus('Errore voce: '+e.message)}};
+  rec.start();setStatus('Ascolto… tocchi PARLA per finire.')}catch(e){setStatus('Microfono non disponibile: lo autorizzi nella pagina iniziale.')}}
+
+// ---- tastiera di sistema ----
+const kb=document.createElement('input');kb.type='text';kb.style.cssText='position:fixed;left:0;top:0;width:1px;height:1px;opacity:.01';document.body.appendChild(kb);
+function openKb(){kb.value='';kb.focus();setStatus('Scriva e prema Invio.')}
+const sendKb=()=>{const v=kb.value.trim();kb.value='';if(v)ask(v)};
+kb.addEventListener('keydown',e=>{if(e.key=='Enter'){e.preventDefault();sendKb();kb.blur()}});kb.addEventListener('blur',sendKb);
+
+// ---- mani ----
+const dotG=new THREE.SphereGeometry(.012,12,12);
+const hands=[0,1].map(i=>{const h=renderer.xr.getHand(i);scene.add(h);const d=new THREE.Mesh(dotG,new THREE.MeshBasicMaterial({color:RED}));d.visible=false;scene.add(d);return{h,d,g:null,pin:false}});
+const a=new THREE.Vector3(),b=new THREE.Vector3(),mid=new THREE.Vector3(),w=new THREE.Vector3(),cp=new THREE.Vector3();
+function updHands(){for(const H of hands){
+ const t=H.h.joints['thumb-tip'],x=H.h.joints['index-finger-tip'];
+ if(!t||!x||!t.visible||!x.visible){H.d.visible=false;H.g=null;H.pin=false;continue}
+ t.getWorldPosition(a);x.getWorldPosition(b);mid.addVectors(a,b).multiplyScalar(.5);const d=a.distanceTo(b);
+ H.d.visible=true;H.d.position.copy(mid);H.d.material.color.setHex(d<.03?0xffffff:RED);
+ if(!H.pin&&d<.028){H.pin=true;let hit=null;
+  for(const q of btns){q.b.getWorldPosition(w);if(w.distanceTo(mid)<.06){hit=q;break}}
+  if(hit)hit.fn();else{let best=null,bd=.3;for(const p of panels){if(p.userData.held)continue;const k=p.position.distanceTo(mid);if(k<bd){bd=k;best=p}}
+   if(best){best.userData.held=true;H.g={p:best,o:best.position.clone().sub(mid)}}}}
+ else if(H.pin&&d>.05){H.pin=false;if(H.g){H.g.p.userData.held=false;H.g=null}}
+ if(H.g)H.g.p.position.copy(mid).add(H.g.o)}}
+let T=0;
+renderer.setAnimationLoop(()=>{T+=.016;brain.rotation.y+=.004;brain.scale.setScalar(status.startsWith('Penso')?1+.1*Math.sin(T*8):1);
+ if(renderer.xr.isPresenting){updHands();renderer.xr.getCamera().getWorldPosition(cp)}else cp.copy(camera.position);
+ for(const p of panels)p.lookAt(cp);renderer.render(scene,camera)});
+
+drawChat();drawSt();saveMem();
+if(navigator.xr){document.body.appendChild(ARButton.createButton(renderer,{requiredFeatures:['local-floor'],optionalFeatures:['hand-tracking']}));$('msg').textContent='Inserisca la chiave, poi prema il pulsante in basso per entrare.'}
+else $('msg').textContent='Apra la pagina dal Browser del Meta Quest.';
+renderer.xr.addEventListener('sessionstart',()=>{$('info').style.display='none';$('cv').style.display='block'});
+renderer.xr.addEventListener('sessionend',()=>{$('info').style.display='block';$('cv').style.display='none'});
+addEventListener('resize',()=>{camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight)});
+</script></body></html>
