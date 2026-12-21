@@ -3,11 +3,11 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>JARVIS Quest</title>
 <style>
-html,body{margin:0;min-height:100%;background:#000;color:#ff2a2a;font-family:system-ui,sans-serif}
+html,body{margin:0;min-height:100%;background:#000;color:#2aa8ff;font-family:system-ui,sans-serif}
 #info{position:relative;z-index:2;max-width:620px;margin:0 auto;padding:20px}
 h1{letter-spacing:.4em;font-weight:300;text-align:center}
-input,textarea,button{width:100%;box-sizing:border-box;margin:6px 0;padding:12px;font-size:16px;background:#1a0000;color:#ff8080;border:1px solid #ff2a2a;border-radius:6px}
-button{background:#400;color:#fff}
+input,textarea,button{width:100%;box-sizing:border-box;margin:6px 0;padding:12px;font-size:16px;background:#001428;color:#80d0ff;border:1px solid #2aa8ff;border-radius:6px}
+button{background:#036;color:#fff}
 #cv{position:fixed;inset:0;z-index:1;pointer-events:none}
 </style>
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
@@ -27,7 +27,7 @@ button{background:#400;color:#fff}
 <script type="module">
 import * as THREE from 'three';
 import { ARButton } from 'three/addons/webxr/ARButton.js';
-const RED=0xff2a2a, MODEL='openai/gpt-oss-120b', API='https://api.groq.com/openai/v1/';
+const RED=0x2aa8ff, MODEL='openai/gpt-oss-120b', API='https://api.groq.com/openai/v1/';
 const $=id=>document.getElementById(id);
 const LS=k=>{try{return localStorage.getItem(k)}catch(e){return null}};
 const SS=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}};
@@ -59,24 +59,30 @@ function panel(title,x,y,z){
  const c=document.createElement('canvas');c.width=640;c.height=400;const g=c.getContext('2d');
  const tex=new THREE.CanvasTexture(c);
  const m=new THREE.Mesh(new THREE.PlaneGeometry(.5,.3125),new THREE.MeshBasicMaterial({map:tex,transparent:true,side:THREE.DoubleSide}));
- m.position.set(x,y,z);m.userData={g,tex,title,held:false};scene.add(m);panels.push(m);
- m.draw=(rows,tail)=>{g.clearRect(0,0,640,400);g.fillStyle='rgba(20,0,0,.6)';g.fillRect(0,0,640,400);
-  g.strokeStyle='#ff2a2a';g.lineWidth=4;g.strokeRect(5,5,630,390);g.fillStyle='#ff2a2a';g.font='bold 30px system-ui';g.fillText(title,22,48);g.fillRect(22,60,596,2);
+ m.scale.setScalar(.7);m.position.set(x,y,z);m.userData={g,tex,title,held:false};scene.add(m);panels.push(m);
+ m.draw=(rows,tail)=>{g.clearRect(0,0,640,400);g.fillStyle='rgba(0,10,25,.6)';g.fillRect(0,0,640,400);
+  g.strokeStyle='#2aa8ff';g.lineWidth=4;g.strokeRect(5,5,630,390);g.fillStyle='#2aa8ff';g.font='bold 30px system-ui';g.fillText(title,22,48);g.fillRect(22,60,596,2);
   g.font='23px system-ui';let L=[];for(const[r,col]of rows)for(const s of wrap(g,r,596))L.push([s,col]);
-  const n=tail?9:9;if(L.length>n)L=L.slice(-n);L.forEach(([s,col],i)=>{g.fillStyle=col||'#ff9090';g.fillText(s,22,96+i*30)});tex.needsUpdate=true};
+  const n=tail?9:9;if(L.length>n)L=L.slice(-n);L.forEach(([s,col],i)=>{g.fillStyle=col||'#90d4ff';g.fillText(s,22,96+i*30)});tex.needsUpdate=true};
  return m}
 function button(p,label,x,y,fn){
  const c=document.createElement('canvas');c.width=256;c.height=96;const g=c.getContext('2d');
- g.fillStyle='#ff2a2a';g.fillRect(0,0,256,96);g.fillStyle='#000';g.font='bold 34px system-ui';g.textAlign='center';g.fillText(label,128,60);
+ g.fillStyle='#2aa8ff';g.fillRect(0,0,256,96);g.fillStyle='#000';g.font='bold 34px system-ui';g.textAlign='center';g.fillText(label,128,60);
  const b=new THREE.Mesh(new THREE.PlaneGeometry(.12,.045),new THREE.MeshBasicMaterial({map:new THREE.CanvasTexture(c)}));
  b.position.set(x,y,.004);p.add(b);btns.push({b,fn})}
 const chatP=panel('JARVIS',-.35,1.4,-.75), memP=panel('MEMORIA',.35,1.4,-.75), stP=panel('STATO',0,1.0,-.65);
 const chat=[];let status='Pronto, Signore.';
-const drawChat=()=>chatP.draw(chat.map(m=>[(m.r=='u'?'Lei: ':'JARVIS: ')+m.t,m.r=='u'?'#ffffff':'#ff7070']),true);
+const drawChat=()=>chatP.draw(chat.map(m=>[(m.r=='u'?'Lei: ':'JARVIS: ')+m.t,m.r=='u'?'#ffffff':'#70c8ff']),true);
 const drawSt=()=>stP.draw([[status,'#ffffff'],['Pizzichi un pannello per spostarlo.',''],['PARLA: tocchi, parli, tocchi ancora.','']]);
 function drawMem(){const R=[];for(const k in mem)for(const e of mem[k])R.push(['['+k[0].toUpperCase()+'] '+e.t+' ('+e.a+')','']);memP.draw(R.length?R:[['Nessun ricordo ancora.','']],true)}
 button(chatP,'PARLA',-.12,-.18,toggleRec);button(chatP,'SCRIVI',.12,-.18,openKb);
 button(memP,'DIMENTICA',0,-.18,()=>{for(const k of['profilo','decisionale','comportamentale','personale'])if(mem[k].length){mem[k].pop();break}saveMem()});
+const qq=new THREE.Quaternion(),ff=new THREE.Vector3(),rr=new THREE.Vector3();
+function place(){const c=renderer.xr.getCamera();c.getWorldPosition(cp);c.getWorldQuaternion(qq);
+ ff.set(0,0,-1).applyQuaternion(qq);ff.y=0;if(ff.lengthSq()<1e-4)ff.set(0,0,-1);ff.normalize();rr.set(-ff.z,0,ff.x);
+ const at=(o,f,r,y)=>o.position.copy(cp).addScaledVector(ff,f).addScaledVector(rr,r).add(new THREE.Vector3(0,y,0));
+ at(chatP,.5,-.27,-.08);at(memP,.5,.27,-.08);at(stP,.5,0,-.34);at(brain,.65,0,.2);setStatus('Pronto, Signore.')}
+button(stP,'RICENTRA',0,-.18,place);
 const setStatus=s=>{status=s;drawSt()};
 
 // ---- cervello AI ----
@@ -123,21 +129,23 @@ function updHands(){for(const H of hands){
  if(!t||!x||!t.visible||!x.visible){H.d.visible=false;H.g=null;H.pin=false;continue}
  t.getWorldPosition(a);x.getWorldPosition(b);mid.addVectors(a,b).multiplyScalar(.5);const d=a.distanceTo(b);
  H.d.visible=true;H.d.position.copy(mid);H.d.material.color.setHex(d<.03?0xffffff:RED);
- if(!H.pin&&d<.028){H.pin=true;let hit=null;
-  for(const q of btns){q.b.getWorldPosition(w);if(w.distanceTo(mid)<.06){hit=q;break}}
-  if(hit)hit.fn();else{let best=null,bd=.3;for(const p of panels){if(p.userData.held)continue;const k=p.position.distanceTo(mid);if(k<bd){bd=k;best=p}}
-   if(best){best.userData.held=true;H.g={p:best,o:best.position.clone().sub(mid)}}}}
- else if(H.pin&&d>.05){H.pin=false;if(H.g){H.g.p.userData.held=false;H.g=null}}
- if(H.g)H.g.p.position.copy(mid).add(H.g.o)}}
-let T=0;
+ if(!H.pin&&d<.035){H.pin=true;let hit=null;
+  for(const q of btns){q.b.getWorldPosition(w);if(w.distanceTo(mid)<.07){hit=q;break}}
+  if(hit)hit.fn();else{
+   b.subVectors(mid,cp).normalize();let best=null,ba=.45;
+   for(const p of panels){if(p.userData.held)continue;w.subVectors(p.position,cp).normalize();const an=Math.acos(Math.min(1,b.dot(w)));if(an<ba){ba=an;best=p}}
+   if(best){best.userData.held=true;H.g={p:best,dist:best.position.distanceTo(cp),hd:Math.max(.2,mid.distanceTo(cp))};setStatus('Pannello afferrato: lo sposti.')}}}
+ else if(H.pin&&d>.06){H.pin=false;if(H.g){H.g.p.userData.held=false;H.g=null;setStatus('Pronto, Signore.')}}
+ if(H.g){b.subVectors(mid,cp);const k=Math.min(3,Math.max(.35,H.g.dist*b.length()/H.g.hd));b.normalize().multiplyScalar(k);H.g.p.position.copy(cp).add(b)}}}
+let T=0,placed=false,fr=0;
 renderer.setAnimationLoop(()=>{T+=.016;brain.rotation.y+=.004;brain.scale.setScalar(status.startsWith('Penso')?1+.1*Math.sin(T*8):1);
- if(renderer.xr.isPresenting){updHands();renderer.xr.getCamera().getWorldPosition(cp)}else cp.copy(camera.position);
+ if(renderer.xr.isPresenting){renderer.xr.getCamera().getWorldPosition(cp);if(!placed&&++fr>10){place();placed=true}updHands()}else cp.copy(camera.position);
  for(const p of panels)p.lookAt(cp);renderer.render(scene,camera)});
 
 drawChat();drawSt();saveMem();
 if(navigator.xr){document.body.appendChild(ARButton.createButton(renderer,{requiredFeatures:['local-floor'],optionalFeatures:['hand-tracking']}));$('msg').textContent='Inserisca la chiave, poi prema il pulsante in basso per entrare.'}
 else $('msg').textContent='Apra la pagina dal Browser del Meta Quest.';
-renderer.xr.addEventListener('sessionstart',()=>{$('info').style.display='none';$('cv').style.display='block'});
+renderer.xr.addEventListener('sessionstart',()=>{placed=false;fr=0;$('info').style.display='none';$('cv').style.display='block'});
 renderer.xr.addEventListener('sessionend',()=>{$('info').style.display='block';$('cv').style.display='none'});
 addEventListener('resize',()=>{camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight)});
 </script></body></html>
