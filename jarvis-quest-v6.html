@@ -1,0 +1,401 @@
+<!DOCTYPE html>
+<html lang="it"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>JARVIS Quest</title>
+<style>
+html,body{margin:0;min-height:100%;background:#000;color:#2aa8ff;font-family:system-ui,sans-serif}
+#info{position:relative;z-index:2;max-width:620px;margin:0 auto;padding:20px}
+h1{letter-spacing:.4em;font-weight:300;text-align:center}
+input,textarea,button{width:100%;box-sizing:border-box;margin:6px 0;padding:12px;font-size:16px;background:#001428;color:#80d0ff;border:1px solid #2aa8ff;border-radius:6px}
+button{background:#036;color:#fff}
+#cv{position:fixed;inset:0;z-index:1;pointer-events:none}
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+</head><body>
+<div id="info">
+<h1>JARVIS</h1>
+<p id="msg">Caricamento…</p>
+<p>Chiave Groq (resta solo su questo visore):</p>
+<input id="key" type="password" placeholder="gsk_...">
+<button id="saveKey">Salva chiave</button>
+<button id="micOk">Autorizza microfono</button>
+<button id="testVoice">Prova la voce di JARVIS</button>
+<p>Città per il meteo (facoltativo):</p>
+<input id="city" placeholder="es. Roma">
+<button id="saveCity">Salva città</button>
+<button id="useGeo">Usa la mia posizione</button>
+<p>Memoria (puoi correggere o cancellare, poi salvare):</p>
+<textarea id="memTxt" rows="8"></textarea>
+<button id="saveMem">Salva memoria</button>
+</div>
+<canvas id="cv" style="display:none"></canvas>
+<script type="module">
+import * as THREE from 'three';
+import { ARButton } from 'three/addons/webxr/ARButton.js';
+const RED=0x2aa8ff, MODEL='openai/gpt-oss-120b', API='https://api.groq.com/openai/v1/';
+const $=id=>document.getElementById(id);
+const LS=k=>{try{return localStorage.getItem(k)}catch(e){return null}};
+try{if(navigator.storage&&navigator.storage.persist)navigator.storage.persist()}catch(e){}
+const SS=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}};
+let hs=LS('jv_hs')==null?3:+LS('jv_hs'),hc=+LS('jv_hc')||0,best=+LS('jv_best')||0,game={on:false,t:0,s:0,tg:null};
+const PAL=[0x2aa8ff,0x00ffd5,0xffffff,0xb06aff],STN=['Scheletro','Sfere','Neon','Armatura'],CN=['Azzurro','Turchese','Bianco','Viola'];
+let mem; try{mem=JSON.parse(LS('jv_mem'))}catch(e){}
+mem=mem||{personale:[],comportamentale:[],decisionale:[],profilo:[]};
+const saveMem=()=>{SS('jv_mem',JSON.stringify(mem));$('memTxt').value=JSON.stringify(mem,null,1);drawMem()};
+const LI={on:LS('jv_listen')!='off',mode:LS('jv_wake')=='sempre'?'sempre':'nome',run:false,ctx:null,st:null,pr:null,pre:[],buf:[],sp:false,voiced:0,sil:0,tot:0,nf:.004,busy:false,win:0,txt:LS('jv_listen')=='off'?'spento':'in avvio'};
+const VOX={talking:false,until:0,aud:null,eng:'',tok:0};
+$('key').value=LS('jv_key')||'';
+$('saveKey').onclick=()=>{SS('jv_key',$('key').value.trim());$('msg').textContent='Chiave salvata.'};
+$('saveMem').onclick=()=>{try{mem=JSON.parse($('memTxt').value);saveMem();$('msg').textContent='Memoria salvata.'}catch(e){$('msg').textContent='Testo non valido: controlli virgole e virgolette.'}};
+$('micOk').onclick=async()=>{try{(await navigator.mediaDevices.getUserMedia({audio:true})).getTracks().forEach(t=>t.stop());$('msg').textContent='Microfono autorizzato.'}catch(e){$('msg').textContent='Microfono non autorizzato.'}};
+
+$('testVoice').onclick=async()=>{$('msg').textContent='Provo la voce…';await speak('Buongiorno Signore. Sono JARVIS, e questa è la mia voce.');$('msg').textContent='Voce usata: '+VOX.eng+(VOX.eng=='nessuna'?'. Su questo visore la voce non parte: risponderò a testo.':'. Se l\'ha sentita, è tutto a posto.')};
+$('saveCity').onclick=async()=>{const q=$('city').value.trim();if(!q)return;$('msg').textContent='Cerco la città…';
+ try{const r=await fetch('https://geocoding-api.open-meteo.com/v1/search?name='+encodeURIComponent(q)+'&count=1&language=it&format=json'),j=await r.json(),x=j.results&&j.results[0];if(!x)throw 0;
+  SS('jv_loc',JSON.stringify({lat:x.latitude,lon:x.longitude,name:x.name}));$('msg').textContent='Città salvata: '+x.name}catch(e){$('msg').textContent='Città non trovata.'}};
+$('useGeo').onclick=()=>{if(!navigator.geolocation){$('msg').textContent='Posizione non disponibile.';return}
+ navigator.geolocation.getCurrentPosition(p=>{SS('jv_loc',JSON.stringify({lat:p.coords.latitude,lon:p.coords.longitude,name:'Posizione attuale'}));$('msg').textContent='Posizione salvata.'},()=>{$('msg').textContent='Posizione non autorizzata.'})};
+// ---- scena ----
+const renderer=new THREE.WebGLRenderer({antialias:true,alpha:true,canvas:$('cv')});
+renderer.setPixelRatio(devicePixelRatio);renderer.setSize(innerWidth,innerHeight);renderer.setClearColor(0,0);renderer.xr.enabled=true;
+const scene=new THREE.Scene(),camera=new THREE.PerspectiveCamera(70,innerWidth/innerHeight,.01,20);camera.position.set(0,1.4,.8);
+
+// cervello
+const brain=new THREE.Group();brain.position.set(0,1.35,-.9);scene.add(brain);
+{const N=260,R=.13,P=[],ga=Math.PI*(3-Math.sqrt(5));
+for(let i=0;i<N;i++){const y=1-i/(N-1)*2,r=Math.sqrt(1-y*y),t=ga*i;P.push(new THREE.Vector3(Math.cos(t)*r*R,y*R,Math.sin(t)*r*R))}
+brain.add(new THREE.Points(new THREE.BufferGeometry().setFromPoints(P),new THREE.PointsMaterial({color:RED,size:.008})));
+const S=[];for(let i=0;i<N;i++)for(let j=i+1;j<N;j++)if(P[i].distanceTo(P[j])<.042)S.push(P[i],P[j]);
+brain.add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(S),new THREE.LineBasicMaterial({color:RED,transparent:true,opacity:.45})))}
+
+const rings=[0,1,2].map(i=>{const r=new THREE.Mesh(new THREE.TorusGeometry(.19+i*.035,.0013,6,110),new THREE.MeshBasicMaterial({color:RED,transparent:true,opacity:.75}));r.rotation.set(i*1.1,i*.7,0);brain.add(r);return r});
+const core=new THREE.Mesh(new THREE.IcosahedronGeometry(.05,1),new THREE.MeshBasicMaterial({color:0xa8e4ff,wireframe:true}));brain.add(core);
+const orb=(()=>{const P=[];for(let i=0;i<90;i++)P.push(new THREE.Vector3().randomDirection().multiplyScalar(.24+Math.random()*.12));
+ const o=new THREE.Points(new THREE.BufferGeometry().setFromPoints(P),new THREE.PointsMaterial({color:0xcfefff,size:.006}));brain.add(o);return o})();
+const bench=new THREE.Group();{const gr=new THREE.GridHelper(.9,18,RED,RED);gr.material.transparent=true;gr.material.opacity=.35;bench.add(gr);
+ const br=new THREE.Mesh(new THREE.RingGeometry(.2,.206,64),new THREE.MeshBasicMaterial({color:RED,side:THREE.DoubleSide}));br.rotation.x=-Math.PI/2;bench.add(br);
+ const b2=br.clone();b2.scale.setScalar(1.8);bench.add(b2);scene.add(bench);bench.position.set(0,.8,-.6)}
+// pannelli
+const panels=[],btns=[];
+function wrap(g,t,w){const o=[];let l='';for(const x of String(t).split(' ')){const s=l?l+' '+x:x;if(g.measureText(s).width>w&&l){o.push(l);l=x}else l=s}o.push(l);return o}
+function panel(title,x,y,z,cw,ch,gw,gh){
+ const c=document.createElement('canvas');c.width=cw||640;c.height=ch||400;const g=c.getContext('2d');
+ const tex=new THREE.CanvasTexture(c);
+ const m=new THREE.Mesh(new THREE.PlaneGeometry(gw||.5,gh||.3125),new THREE.MeshBasicMaterial({map:tex,transparent:true,side:THREE.DoubleSide}));
+ m.scale.setScalar(.7);m.position.set(x,y,z);m.userData={g,tex,title,held:false,hv:false,tp:m.position.clone(),base:.7};scene.add(m);panels.push(m);
+ m.draw=(rows,tail)=>{g.clearRect(0,0,640,400);g.fillStyle='rgba(0,10,25,.6)';g.fillRect(0,0,640,400);
+  g.strokeStyle='#2aa8ff';g.lineWidth=4;g.strokeRect(5,5,630,390);g.fillStyle='rgba(42,168,255,.18)';g.fillRect(5,5,630,64);g.fillStyle='#2aa8ff';g.fillRect(5,5,46,7);g.fillRect(5,5,7,46);g.fillRect(589,383,46,7);g.fillRect(628,344,7,46);g.fillStyle='#2aa8ff';g.font='bold 30px system-ui';g.fillText(title,22,48);g.fillRect(22,60,596,2);
+  g.font='23px system-ui';let L=[];for(const[r,col]of rows)for(const s of wrap(g,r,596))L.push([s,col]);
+  const n=tail?9:9;if(L.length>n)L=L.slice(-n);L.forEach(([s,col],i)=>{g.fillStyle=col||'#90d4ff';g.fillText(s,22,96+i*30)});tex.needsUpdate=true};
+ return m}
+function button(p,label,x,y,fn,always){
+ const c=document.createElement('canvas');c.width=256;c.height=96;const g=c.getContext('2d');
+ const paint=l=>{g.fillStyle='#2aa8ff';g.fillRect(0,0,256,96);g.fillStyle='#000';g.font=(l.length>8?'bold 27px':'bold 34px')+' system-ui';g.textAlign='center';g.fillText(l,128,l.length>8?58:60)};paint(label);const tx=new THREE.CanvasTexture(c);
+ const b=new THREE.Mesh(new THREE.PlaneGeometry(.12,.045),new THREE.MeshBasicMaterial({map:tx}));
+ b.position.set(x,y,.004);p.add(b);btns.push({b,fn,always:!!always,hv:false,pu:0,s:1});return{lab:l=>{paint(l);tx.needsUpdate=true}}}
+const chatP=panel('JARVIS',-.35,1.4,-.75), memP=panel('MEMORIA',.35,1.4,-.75), stP=panel('STATO',0,1.0,-.65),bP=panel('BANCO',.7,1.3,-.5);
+const chat=[];let status='Pronto, Signore.';
+const drawChat=()=>chatP.draw(chat.map(m=>[(m.r=='u'?'Lei: ':'JARVIS: ')+m.t,m.r=='u'?'#ffffff':'#70c8ff']),true);
+const drawSt=()=>stP.draw([[status,'#ffffff'],['Ascolto: '+LI.txt,'#6fe8ff'],['Dica «Jarvis» e parli, oppure tocchi PARLA.',''],['HUD: guardi il polso sinistro e tocchi il cerchio.','#80d0ff'],['BANCO: pizzichi la barra davanti per spostarlo.','#80d0ff']]);
+function drawMem(){const R=[];for(const k in mem)for(const e of mem[k])R.push(['['+k[0].toUpperCase()+'] '+e.t+' ('+e.a+')','']);memP.draw(R.length?R:[['Nessun ricordo ancora.','']],true)}
+button(chatP,'PARLA',-.17,-.18,toggleRec);button(chatP,'SCRIVI',0,-.18,toggleKb);button(chatP,'INVIA',.17,-.18,sendTyped);
+let bAsc=null,bMod=null;bAsc=button(chatP,LI.on?'ASCOLTO:SI':'ASCOLTO:NO',-.085,-.235,()=>setListen(!LI.on));bMod=button(chatP,LS('jv_wake')=='sempre'?'SEMPRE':'CON NOME',.085,-.235,()=>setMode(LI.mode=='nome'?'sempre':'nome'));
+button(bP,'STILE',-.17,-.18,()=>{hs=(hs+1)%4;SS('jv_hs',hs);paintHands();drawB()});button(bP,'COLORE',0,-.18,()=>{hc=(hc+1)%4;SS('jv_hc',hc);paintHands();drawB()});button(bP,'GIOCA',.17,-.18,startGame,true);
+function drawB(){if(window.JV&&JV.draw)return JV.draw();bP.draw([['Mani: '+STN[hs]+' / '+CN[hc],'#ffffff'],[game.on?'Tempo '+Math.ceil(game.t)+'s   Punti '+game.s:'Record: '+best+' punti',''],['GIOCA: tocchi i bersagli con l\'indice.','']])}
+button(memP,'DIMENTICA',0,-.18,()=>{for(const k of['profilo','decisionale','comportamentale','personale'])if(mem[k].length){mem[k].pop();break}saveMem()});
+const qq=new THREE.Quaternion(),ff=new THREE.Vector3(),rr=new THREE.Vector3();
+function face(){const c=renderer.xr.getCamera();c.getWorldPosition(cp);c.getWorldQuaternion(qq);ff.set(0,0,-1).applyQuaternion(qq);ff.y=0;if(ff.lengthSq()<1e-4)ff.set(0,0,-1);ff.normalize();rr.set(-ff.z,0,ff.x)}
+function place(){face();
+ const at=(o,f,r,y)=>{o.position.copy(cp).addScaledVector(ff,f).addScaledVector(rr,r).add(new THREE.Vector3(0,y,0));if(o.userData.tp)o.userData.tp.copy(o.position)};
+ at(chatP,.5,-.27,-.08);at(memP,.5,.27,-.08);at(stP,.5,0,-.34);at(bP,.5,-.72,0);at(brain,.65,0,.2);at(bench,.6,0,-.6);bench.rotation.y=Math.atan2(-ff.x,-ff.z);if(window.JV&&JV.onPlace)JV.onPlace();setStatus('Pronto, Signore.')}
+button(stP,'RICENTRA',-.1,-.18,place);button(stP,'HUD',.1,-.18,()=>toggleHud());
+const setStatus=s=>{status=s;drawSt()};
+
+// ---- cervello AI ----
+const GUIDE=`
+Lei conosce a fondo l'app JARVIS per Quest 3S in cui vive e guida il Signore passo passo (se chiede come fare qualcosa, risponda con 3-6 passi brevi, uno per frase, con i gesti esatti).
+PANNELLI: JARVIS (chat), MEMORIA, STATO e BANCO. Si spostano pizzicando (pollice e indice) un pannello: da vicino toccandolo, da lontano guardandolo. RICENTRA sul pannello STATO li riporta davanti. Mani: contorno blu.
+VOCE: l'ascolto è continuo: il Signore dice «Jarvis» e poi la richiesta (per 25 secondi dopo una risposta non serve ripetere il nome). Tasto ASCOLTO acceso/spento; tasto CON NOME / SEMPRE sceglie se rispondere solo quando la chiamano o a ogni frase. PARLA registra a mano, SCRIVI apre la tastiera a pizzico (INVIA, CANC, SPAZIO). Comandi a voce: ricentra i pannelli, attiva/disattiva interfaccia, gioca, ferma la partita, pronto/costruisci, svuota il tavolo.
+HUD: guardare il polso sinistro, comparirà un cerchio, lo si tocca con l'indice dell'altra mano: l'interfaccia segue lo sguardo con ora, data e meteo (la città si imposta nella pagina iniziale).
+BANCO DA LAVORO: davanti al Signore. La barra luminosa «sposta banco» davanti al banco si pizzica e si trascina per spostarlo. Sul banco c'è un carosello di 17 ologrammi: 5 armi (cannone, laser, spada, propulsore, scudo) e 12 rivestimenti: per le dita (dito liscio, rinforzato, energia), per il palmo (piastra, anelli, repulsore palmare), per il dorso (piastra, nervature, reattore dorsale), per il polso (bracciale, bracciale con prese, bracciale a lame). Si scorre passando l'indice lungo il banco; gli ologrammi restano fermi.
+MONTAGGIO: 1) scorrere finché il pezzo è al centro; 2) pizzicarlo e rilasciarlo sul TAVOLO DI MONTAGGIO (il rettangolo azzurro davanti), oppure toccare il cerchio PRENDI; 3) sul tavolo il pezzo ha 3 viti gialle (armi) o 2 (rivestimenti): pizzicare il cacciavite dal suo supporto a destra e tenere la punta su ogni vite, oppure toccare le viti con l'indice (più lento); 4) a viti finite il pezzo vola da solo sulla mano ologramma; 5) il cerchio DITO sceglie dove vanno i rivestimenti per le dita: tutte, pollice, indice, medio, anulare o mignolo; i cerchi gialli sulla mano ologramma cambiano a mano la variante di ogni zona (pollice, indice, medio, anulare, mignolo, palmo, dorso, polso); le sfere FINITURA cambiano il materiale (Mark blu, Rosso e oro, Titanio, Nero cromo). Un pezzo sul tavolo si può rimettere nel catalogo pizzicandolo e portandolo fuori dal tavolo. 6) PRONTO: il braccio meccanico costruisce tutto con animazioni (polso, palmo, dorso, ogni dito, poi le armi) e l'armatura compare sulle mani vere; SVUOTA toglie tutto, anche il tavolo. Lo schermo dietro il banco mostra stato, viti e istruzioni.
+ARMI IN GIOCO: cannone = pizzico dell'indice; laser = pizzico del medio; propulsore = pizzico dell'anulare; spada = pizzico del mignolo; scudo = automatico.
+GIOCA: partita contro droni nemici con barra energia e punteggio; senza armi monta da solo un'armatura standard. Il record si salva.
+MEMORIA: quattro livelli (personale, comportamentale, decisionale, profilo), ciascuno con affidabilità; si corregge nella pagina iniziale, e resta salvata sul visore anche dopo gli aggiornamenti.
+LIMITI ONESTI: le mani vere restano visibili attraverso le telecamere (si disegna solo il contorno); email, WhatsApp, chiamate e ricerca web in diretta non ci sono ancora; non esegue mai azioni esterne senza il consenso esplicito del Signore.
+`;
+const sysPrompt=()=>'Lei è JARVIS, assistente personale del suo utente. Chiami l\'utente «Signore» e usi sempre il Lei. Risponda in italiano, in modo breve (massimo 3 frasi; fino a 6 se spiega una procedura) perché verrà mostrato in un pannello 3D e letto ad alta voce, quindi niente elenchi con simboli. Non può eseguire azioni (chiamate, messaggi, email, pagamenti): le proponga soltanto e chieda sempre consenso esplicito. Distingua i fatti dalle ipotesi e dica quando non è sicuro. Memoria attuale: '+JSON.stringify(mem)+'. Risponda SOLO con un JSON: {"risposta":"...","memoria":[{"livello":"personale|comportamentale|decisionale|profilo","testo":"...","affidabilita":"alta|media|bassa"}]}. In "memoria" metta solo fatti nuovi e duraturi detti dall\'utente (altrimenti lista vuota); le deduzioni vanno con affidabilità bassa o media.'+GUIDE;
+async function ask(t){
+ const key=LS('jv_key');if(!key){reply('Signore, manca la chiave Groq: la inserisca nella pagina iniziale.');return}
+ chat.push({r:'u',t});drawChat();setStatus('Penso…');
+ try{
+  const r=await fetch(API+'chat/completions',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+key},
+   body:JSON.stringify({model:MODEL,temperature:.5,response_format:{type:'json_object'},messages:[{role:'system',content:sysPrompt()},...chat.slice(-10).map(m=>({role:m.r=='u'?'user':'assistant',content:m.t}))]})});
+  const j=await r.json();if(!r.ok)throw new Error(j.error&&j.error.message||r.status);
+  let o;try{o=JSON.parse(j.choices[0].message.content)}catch(e){o={risposta:j.choices[0].message.content,memoria:[]}}
+  for(const e of o.memoria||[]){const k=mem[e.livello]?e.livello:'personale';if(e.testo&&!mem[k].some(x=>x.t==e.testo))mem[k].push({t:e.testo,a:e.affidabilita||'media'})}
+  saveMem();reply(o.risposta||'…');
+ }catch(e){reply('Errore: '+e.message);}
+}
+function reply(t){chat.push({r:'j',t});drawChat();setStatus('Pronto, Signore.');
+ speak(t)}
+
+// ---- voce di JARVIS (sintesi del visore, con ripiego online) ----
+const itVoice=()=>{try{const v=speechSynthesis.getVoices()||[];return v.find(x=>/^it[-_]/i.test(x.lang))||v.find(x=>/^it/i.test(x.lang))||null}catch(e){return null}};
+const clean=t=>String(t).replace(/[*_`#>\[\]{}]/g,' ').replace(/https?:\/\/\S+/g,' ').replace(/[\u{1F000}-\u{1FFFF}\u{2600}-\u{27BF}]/gu,' ').replace(/\s+/g,' ').trim();
+const chunkT=(t,n)=>{const o=[];let c='';for(const s of t.split(/(?<=[.!?;:])\s+/)){if((c+' '+s).trim().length>n&&c){o.push(c);c=s}else c=(c+' '+s).trim()}if(c)o.push(c);return o.flatMap(x=>x.length>n?x.match(new RegExp('.{1,'+n+'}(\\s|$)','g'))||[x]:[x])};
+function speakNative(t,rb){return new Promise((res,rej)=>{try{if(!('speechSynthesis' in window))return rej('nosynth');const v=itVoice();if(!v)return rej('novoice');const u=new SpeechSynthesisUtterance(t);u.voice=v;u.lang=v.lang||'it-IT';u.rate=rb?.82:1;u.pitch=rb?.4:1;let done=false;
+ u.onend=()=>{done=true;res()};u.onerror=()=>{done=true;rej('err')};speechSynthesis.cancel();speechSynthesis.resume();speechSynthesis.speak(u);
+ setTimeout(()=>{if(!done&&!speechSynthesis.speaking&&!speechSynthesis.pending)rej('silent')},2000)}catch(e){rej(e)}})}
+function speakWeb(t,rb,tok){return new Promise((res,rej)=>{const parts=chunkT(t,170);let i=0;const next=()=>{if(tok!==VOX.tok)return res();if(i>=parts.length)return res();
+ const a=new Audio('https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=it&q='+encodeURIComponent(parts[i++]));try{a.preservesPitch=false}catch(e){}a.playbackRate=rb?.88:1;VOX.aud=a;
+ a.onended=next;a.onerror=()=>rej('web');const p=a.play();if(p&&p.catch)p.catch(()=>rej('play'))};next()})}
+async function speak(t,rb){t=clean(t).slice(0,420);if(!t)return;const tok=++VOX.tok;VOX.talking=true;VOX.until=Date.now()+60000;
+ try{if(VOX.aud){VOX.aud.pause();VOX.aud=null}}catch(e){}
+ try{try{await speakNative(t,rb);VOX.eng='nativa'}catch(e1){if(tok!==VOX.tok)return;await speakWeb(t,rb,tok);VOX.eng='online'}}
+ catch(e){VOX.eng='nessuna';if(!VOX.warned){VOX.warned=1;toast('La voce non parte su questo visore: JARVIS risponde a testo.',5000)}}
+ if(tok===VOX.tok){VOX.talking=false;VOX.until=Date.now()+600;LI.win=Date.now()+25000}}
+try{speechSynthesis.onvoiceschanged=()=>{}}catch(e){}
+const unlockAudio=()=>{try{const u=new SpeechSynthesisUtterance(' ');u.volume=0;speechSynthesis.speak(u)}catch(e){}try{const a=new Audio();a.muted=true;const p=a.play();if(p&&p.catch)p.catch(()=>{})}catch(e){}};
+document.addEventListener('click',unlockAudio,{once:true,capture:true});document.addEventListener('touchend',unlockAudio,{once:true,capture:true});
+
+// ---- ascolto continuo (rileva la voce da solo, trascrive con Whisper) ----
+const WAKE=/\b(jarvis|giarvis|garvis|jarves|jervis|gervis|ciarvis|jarvi|giarvi|iarvis|yarvis|jarbis|jarvish|ja\s?vis)\b[\s,:;!.?-]*/i;
+const BAD=/sottotitol|amara\.org|grazie per la visione|iscriviti|alla prossima|www\.|♪/i;
+function setLis(t){if(t===LI.txt)return;LI.txt=t;try{drawSt()}catch(e){}}
+function wav(chs,sr){let n=0;for(const c of chs)n+=c.length;const k=sr/16000,m=Math.floor(n/k),pcm=new Int16Array(m),all=new Float32Array(n);let o=0;for(const c of chs){all.set(c,o);o+=c.length}
+ for(let i=0;i<m;i++){const a=Math.floor(i*k),b=Math.max(a+1,Math.floor((i+1)*k));let s=0;for(let j=a;j<b&&j<n;j++)s+=all[j];s/=(b-a);pcm[i]=Math.max(-1,Math.min(1,s*1.4))*32767}
+ const buf=new ArrayBuffer(44+m*2),v=new DataView(buf),w=(p,s)=>{for(let i=0;i<s.length;i++)v.setUint8(p+i,s.charCodeAt(i))};
+ w(0,'RIFF');v.setUint32(4,36+m*2,true);w(8,'WAVE');w(12,'fmt ');v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);v.setUint32(24,16000,true);v.setUint32(28,32000,true);v.setUint16(32,2,true);v.setUint16(34,16,true);w(36,'data');v.setUint32(40,m*2,true);
+ for(let i=0;i<m;i++)v.setInt16(44+i*2,pcm[i],true);return new Blob([buf],{type:'audio/wav'})}
+function feed(d,sr){const x=new Float32Array(d);let s=0;for(let i=0;i<x.length;i++)s+=x[i]*x[i];const rms=Math.sqrt(s/x.length),dms=x.length/sr*1000;
+ if(VOX.talking||Date.now()<VOX.until||LI.busy||rec){LI.sp=false;LI.buf=[];LI.pre=[];LI.voiced=0;return}
+ const thr=Math.max(.012,LI.nf*3.2);
+ if(!LI.sp){LI.pre.push(x);if(LI.pre.length>8)LI.pre.shift();LI.nf=LI.nf*.98+Math.min(rms,.05)*.02;
+  if(rms>thr){LI.voiced+=dms;if(LI.voiced>=90){LI.sp=true;LI.buf=LI.pre.slice();LI.pre=[];LI.sil=0;LI.tot=LI.voiced;setLis('La sento…')}}else LI.voiced=0}
+ else{LI.buf.push(x);if(rms>thr){LI.sil=0;LI.tot+=dms}else LI.sil+=dms;const dur=LI.buf.length*dms;
+  if(LI.sil>1000||dur>20000){const b=LI.buf;LI.buf=[];LI.sp=false;LI.voiced=0;if(LI.tot<350){setLis(LI.mode=='nome'?'In attesa di «JARVIS»':'In ascolto')}else sendSeg(b,sr)}}}
+async function sendSeg(b,sr){LI.busy=true;setLis('Trascrivo…');
+ try{const key=LS('jv_key');if(!key)throw new Error('manca la chiave');const f=new FormData();f.append('file',wav(b,sr),'a.wav');f.append('model','whisper-large-v3-turbo');f.append('language','it');f.append('temperature','0');
+  const r=await fetch(API+'audio/transcriptions',{method:'POST',headers:{Authorization:'Bearer '+key},body:f});const j=await r.json();if(!r.ok)throw new Error(j.error&&j.error.message||r.status);
+  LI.busy=false;heard((j.text||'').trim())}catch(e){LI.busy=false;setLis('Errore voce: '+String(e.message||e).slice(0,40))}}
+const norm=t=>t.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-z0-9 ]/g,' ').replace(/\s+/g,' ').trim();
+function heard(txt){const idle=LI.mode=='nome'?'In attesa di «JARVIS»':'In ascolto';if(txt.length<3||BAD.test(txt)){setLis(idle);return}
+ const w=WAKE.test(txt),now=Date.now(),inWin=now<LI.win;if(LI.mode=='nome'&&!w&&!inWin){setLis(idle);return}
+ const q=txt.replace(WAKE,'').trim();LI.win=now+25000;
+ if(!q){chat.push({r:'u',t:txt});say2('Sì, Signore?');return}
+ if(LI.mode=='sempre'&&!w&&!inWin&&q.split(' ').length<2){setLis(idle);return}
+ setLis(idle);if(localCmd(norm(q),q))return;ask(q)}
+function say2(t){chat.push({r:'j',t});drawChat();setStatus('Pronto, Signore.');speak(t)}
+function localCmd(n,raw){const J=window.JV||{};
+ if(/(smetti di|basta|ferma|stop|disattiva|spegni).*ascolt/.test(n)){setListen(false);say2('Ascolto disattivato, Signore. Tocchi ASCOLTO per riattivarlo.');return true}
+ if(/ascolta.*(sempre|tutto)|rispondi.*sempre/.test(n)){setMode('sempre');say2('Va bene, Signore: Le rispondo sempre.');return true}
+ if(/(solo|rispondi).*(nome|chiamo|jarvis)|ascolta.*(nome|jarvis)/.test(n)){setMode('nome');say2('Va bene, Signore: rispondo solo quando mi chiama per nome.');return true}
+ if(/(ricentra|riporta.*pannell|centra.*pannell|pannelli.*davanti)/.test(n)){if(renderer.xr.isPresenting)place();say2('Pannelli ricentrati, Signore.');return true}
+ if(/(attiva|accendi|mostra|disattiva|spegni|nascondi).*(interfaccia|hud)/.test(n)){toggleHud();return true}
+ if(/(ferma|basta|termina|finisci).*(partita|gioco)/.test(n)){if(J.warOn&&J.warOn()&&J.war)J.war();say2('Partita fermata, Signore.');return true}
+ if(/(gioca|inizia.*(partita|gioco)|avvia.*(partita|gioco)|nuova partita)/.test(n)){if(renderer.xr.isPresenting)startGame();say2('Partita avviata. Buona fortuna, Signore.');return true}
+ if(/(svuota|pulisci|azzera).*(banco|mano|tavolo|armatura)/.test(n)){if(J.cmd)J.cmd.svuota();return true}
+ if(/^(pronto|costruisci|costruiscila|avvia la costruzione|fai costruire)\b/.test(n)){if(J.cmd)J.cmd.pronto();return true}
+ return false}
+function feedProc(e){feed(e.inputBuffer.getChannelData(0),e.target.context.sampleRate)}
+async function listenStart(){if(LI.run||!LI.on)return;
+ try{const st=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}});const AC=window.AudioContext||window.webkitAudioContext,ctx=new AC();if(ctx.state=='suspended')await ctx.resume();
+  const src=ctx.createMediaStreamSource(st),pr=ctx.createScriptProcessor(2048,1,1),mu=ctx.createGain();mu.gain.value=0;pr.onaudioprocess=feedProc;src.connect(pr);pr.connect(mu);mu.connect(ctx.destination);
+  Object.assign(LI,{run:true,ctx,st,pr,src,pre:[],buf:[],sp:false,voiced:0});setLis(LI.mode=='nome'?'In attesa di «JARVIS»':'In ascolto')}
+ catch(e){LI.run=false;setLis('Microfono non disponibile: tocchi ASCOLTO')}}
+function listenStop(){try{if(LI.pr){LI.pr.onaudioprocess=null;LI.pr.disconnect()}if(LI.src)LI.src.disconnect();if(LI.st)LI.st.getTracks().forEach(t=>t.stop());if(LI.ctx)LI.ctx.close()}catch(e){}LI.run=false;LI.pr=LI.src=LI.st=LI.ctx=null;LI.sp=false;LI.buf=[];LI.pre=[]}
+function setListen(on){LI.on=on;SS('jv_listen',on?'on':'off');if(bAsc)bAsc.lab(on?'ASCOLTO:SI':'ASCOLTO:NO');if(on)listenStart();else{listenStop();setLis('spento')}}
+function setMode(m){LI.mode=m;SS('jv_wake',m);if(bMod)bMod.lab(m=='nome'?'CON NOME':'SEMPRE');if(LI.run)setLis(m=='nome'?'In attesa di «JARVIS»':'In ascolto')}
+
+// ---- voce (Whisper su Groq) ----
+let rec=null,chunks=[];
+async function toggleRec(){
+ if(rec){rec.stop();return}
+ try{const s=await navigator.mediaDevices.getUserMedia({audio:true});chunks=[];rec=new MediaRecorder(s);
+  rec.ondataavailable=e=>chunks.push(e.data);
+  rec.onstop=async()=>{s.getTracks().forEach(t=>t.stop());rec=null;setStatus('Trascrivo…');
+   try{const f=new FormData();f.append('file',new Blob(chunks,{type:chunks[0]&&chunks[0].type||'audio/webm'}),'a.webm');f.append('model','whisper-large-v3-turbo');f.append('language','it');
+    const r=await fetch(API+'audio/transcriptions',{method:'POST',headers:{Authorization:'Bearer '+LS('jv_key')},body:f});const j=await r.json();
+    if(j.text&&j.text.trim())ask(j.text.trim());else setStatus('Non ho sentito nulla, Signore.')}catch(e){setStatus('Errore voce: '+e.message)}};
+  rec.start();setStatus('Ascolto… tocchi PARLA per finire.')}catch(e){setStatus('Microfono non disponibile: lo autorizzi nella pagina iniziale.')}}
+
+// ---- tastiera in realtà mista (si preme pizzicando i tasti) ----
+const KW=1024,KH=584,GW=.72,GH=GW*KH/KW;
+const KROWS=['1234567890','qwertyuiop',"asdfghjkl'",'zxcvbnm,.?','àèéìòù!-:;'],KEYS=[];
+KROWS.forEach((r,ri)=>[...r].forEach((ch,ci)=>KEYS.push({l:ch,v:ch,x:12+ci*100,y:78+ri*84,w:92,h:76})));
+KEYS.push({l:'CANC',v:'CANC',x:12,y:498,w:192,h:76},{l:'SPAZIO',v:' ',x:212,y:498,w:492,h:76},{l:'INVIA',v:'INVIA',x:712,y:498,w:292,h:76});
+const kbP=panel('TASTIERA',0,.9,-.5,KW,KH,GW,GH);kbP.visible=false;kbP.userData.base=.8;
+let kbOn=false,kbText='',kbHover=-1;const kv=new THREE.Vector3();
+function kbDraw(){const g=kbP.userData.g;g.clearRect(0,0,KW,KH);g.fillStyle='rgba(0,10,25,.8)';g.fillRect(0,0,KW,KH);g.strokeStyle='#2aa8ff';g.lineWidth=5;g.strokeRect(4,4,KW-8,KH-8);
+ g.fillStyle='rgba(42,168,255,.18)';g.fillRect(4,4,KW-8,64);g.fillStyle='#fff';g.font='bold 34px system-ui';g.textAlign='left';
+ const s=kbText.length>38?'…'+kbText.slice(-37):kbText;g.fillText((s||'Scriva a JARVIS…')+'▌',20,50);
+ g.textAlign='center';g.font='bold 36px system-ui';
+ KEYS.forEach((k,i)=>{const hv=i===kbHover;g.fillStyle=hv?'#2aa8ff':(k.v=='INVIA'?'rgba(42,168,255,.55)':'rgba(42,168,255,.2)');g.fillRect(k.x,k.y,k.w,k.h);g.strokeStyle='#2aa8ff';g.lineWidth=2;g.strokeRect(k.x,k.y,k.w,k.h);g.fillStyle=hv?'#000':'#cfefff';g.fillText(k.l,k.x+k.w/2,k.y+k.h/2+13)});
+ g.textAlign='left';kbP.userData.tex.needsUpdate=true}
+function kbHit(pt){if(!kbP.visible)return -1;kbP.updateMatrixWorld(true);kv.copy(pt);kbP.worldToLocal(kv);if(Math.abs(kv.z)>.09)return -1;
+ const cx=(kv.x+GW/2)/GW*KW,cy=(GH/2-kv.y)/GH*KH;
+ for(let i=0;i<KEYS.length;i++){const k=KEYS[i];if(cx>=k.x&&cx<=k.x+k.w&&cy>=k.y&&cy<=k.y+k.h)return i}return -1}
+function kbPress(k){if(window.JV&&JV.click)JV.click();
+ if(k.v=='CANC')kbText=kbText.slice(0,-1);else if(k.v=='INVIA')return sendTyped();else if(kbText.length<300)kbText+=k.v;
+ kbDraw()}
+function sendTyped(){const v=kbText.trim();kbText='';kbOn=false;kbP.visible=false;if(v)ask(v);else setStatus('Pronto, Signore.')}
+function toggleKb(){kbOn=!kbOn;kbP.visible=kbOn;
+ if(kbOn){face();kbP.position.copy(cp).addScaledVector(ff,.45);kbP.position.y=cp.y-.16;kbP.userData.tp.copy(kbP.position);kbHover=-1;kbDraw();setStatus('Pizzichi i tasti per scrivere.')}
+ else setStatus('Pronto, Signore.')}
+
+// ---- mani ----
+const dotG=new THREE.SphereGeometry(.012,12,12);
+const hands=[0,1].map(i=>{const h=renderer.xr.getHand(i);scene.add(h);const d=new THREE.Mesh(dotG,new THREE.MeshBasicMaterial({color:RED}));d.visible=false;scene.add(d);return{h,d,g:null,pin:false}});
+const CH=[['wrist','thumb-metacarpal','thumb-phalanx-proximal','thumb-phalanx-distal','thumb-tip']],FN=['index-finger','middle-finger','ring-finger','pinky-finger'];
+for(const f of FN)CH.push(['wrist',f+'-metacarpal',f+'-phalanx-proximal',f+'-phalanx-intermediate',f+'-phalanx-distal',f+'-tip']);
+for(let i=0;i<3;i++)CH.push([FN[i]+'-metacarpal',FN[i+1]+'-metacarpal']);
+const NM=[...new Set(CH.flat())],SG=[];for(const c of CH)for(let i=0;i<c.length-1;i++)SG.push([c[i],c[i+1]]);
+for(const H of hands){H.pt=new THREE.Points(new THREE.BufferGeometry().setAttribute('position',new THREE.BufferAttribute(new Float32Array(NM.length*3),3)),new THREE.PointsMaterial({color:PAL[hc],size:.012}));
+ H.ln=new THREE.LineSegments(new THREE.BufferGeometry().setAttribute('position',new THREE.BufferAttribute(new Float32Array(SG.length*6),3)),new THREE.LineBasicMaterial({color:PAL[hc]}));
+ H.pt.frustumCulled=H.ln.frustumCulled=false;H.pt.visible=H.ln.visible=false;scene.add(H.pt,H.ln)}
+function paintHands(){for(const H of hands){H.pt.material.color.setHex(PAL[hc]);H.ln.material.color.setHex(PAL[hc]);H.pt.material.size=[.012,.03,.02,.012][hs];H.ln.visible=hs!=1&&hs!=3&&!!H.on}}
+function drawHand(H){const J=H.h.joints,pa=H.pt.geometry.attributes.position,la=H.ln.geometry.attributes.position;
+ for(let i=0;i<NM.length;i++){const j=J[NM[i]];if(!j||!j.visible){H.on=false;H.pt.visible=H.ln.visible=false;return}pa.setXYZ(i,j.position.x,j.position.y,j.position.z)}
+ SG.forEach(([p,q],i)=>{const A=J[p].position,B=J[q].position;la.setXYZ(i*2,A.x,A.y,A.z);la.setXYZ(i*2+1,B.x,B.y,B.z)});
+ pa.needsUpdate=la.needsUpdate=true;H.on=true;H.pt.visible=hs!=3;H.ln.visible=hs!=1&&hs!=3}
+function spawn(){face();if(!game.tg){game.tg=new THREE.Mesh(new THREE.SphereGeometry(.04,16,16),new THREE.MeshBasicMaterial({color:0xffffff,wireframe:true}));scene.add(game.tg)}
+ game.tg.visible=true;game.tg.position.copy(cp).addScaledVector(ff,.35+Math.random()*.15).addScaledVector(rr,(Math.random()-.5)*.7).add(new THREE.Vector3(0,Math.random()*.4-.35,0))}
+function startGame(){if(window.JV&&JV.war)return JV.war();if(!renderer.xr.isPresenting)return;toast('Gioco semplice: tocchi la sfera con l\'indice.');game.on=true;game.t=30;game.s=0;spawn();drawB();setStatus('Via! Tocchi la sfera.')}
+function endGame(){game.on=false;if(game.tg)game.tg.visible=false;if(game.s>best){best=game.s;SS('jv_best',best)}setStatus('Fine! Punti: '+game.s);drawB()}
+const a=new THREE.Vector3(),b=new THREE.Vector3(),mid=new THREE.Vector3(),w=new THREE.Vector3(),cp=new THREE.Vector3();
+function pick(){let best=null,bd=.24;for(const p of panels){if(p.userData.held||!p.visible)continue;const k=p.position.distanceTo(mid);if(k<bd){bd=k;best=p}}
+ if(best)return best;b.subVectors(mid,cp).normalize();bd=.4;
+ for(const p of panels){if(p.userData.held||!p.visible)continue;w.subVectors(p.position,cp).normalize();const an=Math.acos(Math.min(1,b.dot(w)));if(an<bd){bd=an;best=p}}return best}
+function updHands(){for(const p of panels)p.userData.hv=false;for(const q of btns)q.hv=false;for(const H of hands){drawHand(H);
+ const t=H.h.joints['thumb-tip'],x=H.h.joints['index-finger-tip'];
+ if(!t||!x||!t.visible||!x.visible){H.d.visible=false;H.kh=-1;if(H.g){H.g.p.userData.held=false;H.g=null}H.pin=false;continue}
+ t.getWorldPosition(a);x.getWorldPosition(b);mid.addVectors(a,b).multiplyScalar(.5);const d=a.distanceTo(b);
+ if(d>.05)H.kh=kbHit(b);
+ for(const q of btns){if(!q.b.parent||!q.b.parent.visible)continue;q.b.getWorldPosition(w);if(w.distanceTo(b)<.075)q.hv=true}
+ H.d.visible=true;H.d.position.copy(mid);H.d.material.color.setHex(d<.03?0xffffff:RED);
+ if(game.on&&b.distanceTo(game.tg.position)<.07){game.s++;spawn();drawB()}
+ if(!H.pin&&d<.035){H.pin=true;let ki=-1;
+  if(kbP.visible){ki=kbHit(mid);if(ki<0&&H.kh>=0)ki=H.kh}
+  if(ki>=0)kbPress(KEYS[ki]);
+  else{let hit=null;
+   for(const q of btns){if(!q.b.parent||!q.b.parent.visible)continue;q.b.getWorldPosition(w);if(w.distanceTo(mid)<.085||w.distanceTo(b)<.07){hit=q;break}}
+   if(hit){const wo=window.JV&&JV.warOn&&JV.warOn();if(!wo||hit.always){hit.pu=.25;if(window.JV&&JV.click)JV.click();hit.fn()}}
+   else if(!(window.JV&&JV.lock)){const bp=pick();if(bp){bp.userData.held=true;H.g={p:bp,dist:bp.position.distanceTo(cp),hd:Math.max(.2,mid.distanceTo(cp)),near:bp.position.distanceTo(mid)<.3,o:bp.position.clone().sub(mid)};setStatus('Pannello afferrato.')}}}}
+ else if(H.pin&&d>.06){H.pin=false;if(H.g){H.g.p.userData.held=false;H.g=null;setStatus('Pronto, Signore.')}}
+ if(H.g){if(H.g.near)H.g.p.userData.tp.copy(mid).add(H.g.o);else{b.subVectors(mid,cp);const k=Math.min(3,Math.max(.35,H.g.dist*b.length()/H.g.hd));b.normalize().multiplyScalar(k);H.g.p.userData.tp.copy(cp).add(b)}}
+ else{const hv=pick();if(hv)hv.userData.hv=true}}
+ if(kbP.visible){const h=Math.max(hands[0].kh==null?-1:hands[0].kh,hands[1].kh==null?-1:hands[1].kh);if(h!==kbHover){kbHover=h;kbDraw()}}}
+// ---- interfaccia che segue il visore (HUD) + pulsante al polso ----
+let HAC=null;function hac(){if(!HAC){try{HAC=new(window.AudioContext||window.webkitAudioContext)()}catch(e){}}if(HAC&&HAC.state!='running')HAC.resume();return HAC}
+addEventListener('click',()=>hac());
+let NB=null;function nbuf(c){if(!NB){const n=c.sampleRate*2|0;NB=c.createBuffer(1,n,c.sampleRate);const a=NB.getChannelData(0);for(let i=0;i<n;i++)a[i]=Math.random()*2-1}return NB}
+function sweep(c,t,f0,f1,d,v){const s=c.createBufferSource();s.buffer=nbuf(c);const f=c.createBiquadFilter();f.type='bandpass';f.Q.value=1.2;f.frequency.setValueAtTime(f0,t);f.frequency.exponentialRampToValueAtTime(f1,t+d*.6);f.frequency.exponentialRampToValueAtTime(f0*1.5,t+d);
+ const g=c.createGain();g.gain.setValueAtTime(.001,t);g.gain.exponentialRampToValueAtTime(v,t+d*.35);g.gain.exponentialRampToValueAtTime(.001,t+d);s.connect(f);f.connect(g);g.connect(c.destination);s.start(t);s.stop(t+d+.05)}
+function turbine(c,t,f0,f1,d,v){const o=c.createOscillator(),g=c.createGain(),lp=c.createBiquadFilter();o.type='sawtooth';o.frequency.setValueAtTime(f0,t);o.frequency.exponentialRampToValueAtTime(f1,t+d*.6);lp.type='lowpass';lp.frequency.value=900;
+ g.gain.setValueAtTime(.001,t);g.gain.exponentialRampToValueAtTime(v,t+d*.3);g.gain.exponentialRampToValueAtTime(.001,t+d);o.connect(lp);lp.connect(g);g.connect(c.destination);o.start(t);o.stop(t+d+.05)}
+function fanOn(){const c=hac();if(!c)return;const t=c.currentTime;
+ for(const[fq,v]of[[820,.1],[1370,.08],[2210,.06],[3330,.04]]){const o=c.createOscillator(),g=c.createGain();o.frequency.value=fq;g.gain.setValueAtTime(v,t);g.gain.exponentialRampToValueAtTime(.001,t+.35);o.connect(g);g.connect(c.destination);o.start(t);o.stop(t+.4)}
+ sweep(c,t+.1,300,2400,1.5,.2);turbine(c,t+.1,40,420,1.5,.09)}
+function fanOff(){const c=hac();if(!c)return;const t=c.currentTime;sweep(c,t,1800,260,1,.14);turbine(c,t,320,40,1,.07);
+ const o=c.createOscillator(),g=c.createGain();o.type='triangle';o.frequency.setValueAtTime(180,t+.9);o.frequency.exponentialRampToValueAtTime(70,t+1.05);g.gain.setValueAtTime(.001,t+.9);g.gain.exponentialRampToValueAtTime(.15,t+.92);g.gain.exponentialRampToValueAtTime(.001,t+1.1);o.connect(g);g.connect(c.destination);o.start(t+.9);o.stop(t+1.15)}
+function robot(t){speak(t,true)}
+// meteo (Open-Meteo, gratuito e senza chiave)
+const wx={t:0,d:null,err:null};
+const WD={0:['Sereno','sun'],1:['Prevalentemente sereno','sun'],2:['Parzialmente nuvoloso','part'],3:['Coperto','cloud'],45:['Nebbia','fog'],48:['Nebbia con brina','fog'],51:['Pioggerella leggera','rain'],53:['Pioggerella','rain'],55:['Pioggerella intensa','rain'],56:['Pioggerella gelata','rain'],57:['Pioggerella gelata','rain'],61:['Pioggia debole','rain'],63:['Pioggia','rain'],65:['Pioggia forte','rain'],66:['Pioggia gelata','rain'],67:['Pioggia gelata forte','rain'],71:['Neve debole','snow'],73:['Neve','snow'],75:['Neve forte','snow'],77:['Granelli di neve','snow'],80:['Rovesci deboli','rain'],81:['Rovesci','rain'],82:['Rovesci violenti','rain'],85:['Rovesci di neve','snow'],86:['Forti rovesci di neve','snow'],95:['Temporale','storm'],96:['Temporale con grandine','storm'],99:['Temporale forte con grandine','storm']};
+function loc(){try{const l=JSON.parse(LS('jv_loc'));if(l&&l.lat!=null)return l}catch(e){}return{lat:41.9028,lon:12.4964,name:'Roma (predefinita)'}}
+async function loadWeather(){if(wx.d&&Date.now()-wx.t<900000)return;wx.t=Date.now();const l=loc();
+ try{const r=await fetch('https://api.open-meteo.com/v1/forecast?latitude='+l.lat+'&longitude='+l.lon+'&current=temperature_2m,apparent_temperature,weather_code,wind_speed_10m&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=auto&forecast_days=1'),j=await r.json();
+  if(!j.current)throw new Error('n/d');wx.d={t:j.current.temperature_2m,a:j.current.apparent_temperature,c:j.current.weather_code,w:j.current.wind_speed_10m,mx:j.daily.temperature_2m_max[0],mn:j.daily.temperature_2m_min[0],pp:j.daily.precipitation_probability_max[0],n:l.name};wx.err=null}
+ catch(e){wx.err='Meteo non disponibile';wx.t=0}hudDraw()}
+// HUD
+const hcv=document.createElement('canvas');hcv.width=1024;hcv.height=336;const hg=hcv.getContext('2d'),htex=new THREE.CanvasTexture(hcv);
+const hud=new THREE.Group(),hm=new THREE.Mesh(new THREE.PlaneGeometry(.42,.42*336/1024),new THREE.MeshBasicMaterial({map:htex,transparent:true,opacity:0,side:THREE.DoubleSide}));
+const hsl=new THREE.Mesh(new THREE.PlaneGeometry(.42,.0016),new THREE.MeshBasicMaterial({color:0x9fe8ff,transparent:true,opacity:.35}));hsl.position.z=.001;
+hud.add(hm,hsl);hud.visible=false;scene.add(hud);
+let hudOn=false,hudA=0,hudSnap=false,hudT=0,hudPh=0;
+function wicon(g,k,x,y,s){g.save();g.translate(x,y);g.scale(s,s);g.strokeStyle='#2aa8ff';g.fillStyle='#2aa8ff';g.lineWidth=5;g.lineCap='round';
+ const sun=(cx,cy,r)=>{g.beginPath();g.arc(cx,cy,r,0,7);g.stroke();for(let i=0;i<8;i++){const a=i*Math.PI/4;g.beginPath();g.moveTo(cx+Math.cos(a)*(r+7),cy+Math.sin(a)*(r+7));g.lineTo(cx+Math.cos(a)*(r+16),cy+Math.sin(a)*(r+16));g.stroke()}};
+ const cloud=(cx,cy)=>{g.beginPath();g.arc(cx-18,cy+4,14,Math.PI*.5,Math.PI*1.5);g.arc(cx,cy-8,20,Math.PI,Math.PI*2);g.arc(cx+20,cy+4,14,Math.PI*1.5,Math.PI*.5);g.closePath();g.stroke()};
+ if(k=='sun')sun(0,0,17);else if(k=='part'){sun(-14,-12,12);cloud(8,10)}else{cloud(0,-4);
+  if(k=='rain'){for(const dx of[-16,0,16]){g.beginPath();g.moveTo(dx,22);g.lineTo(dx-6,36);g.stroke()}}
+  else if(k=='snow'){for(const dx of[-16,0,16]){g.beginPath();g.arc(dx,30,2.5,0,7);g.fill()}}
+  else if(k=='storm'){g.beginPath();g.moveTo(4,16);g.lineTo(-6,32);g.lineTo(2,32);g.lineTo(-4,46);g.stroke()}
+  else if(k=='fog'){for(const dy of[24,34]){g.beginPath();g.moveTo(-26,dy);g.lineTo(26,dy);g.stroke()}}}
+ g.restore()}
+function hudDraw(){const g=hg,W=1024,H=336;g.clearRect(0,0,W,H);g.fillStyle='rgba(0,10,25,.55)';g.fillRect(0,0,W,H);
+ g.strokeStyle='#2aa8ff';g.lineWidth=3;g.strokeRect(3,3,W-6,H-6);g.fillStyle='#2aa8ff';[[3,3],[W-53,3],[3,H-9],[W-53,H-9]].forEach(([x,y])=>g.fillRect(x,y,50,6));
+ g.textAlign='left';g.fillStyle='rgba(42,168,255,.85)';g.font='bold 22px system-ui';g.fillText('JARVIS  ·  INTERFACCIA ATTIVA',24,34);
+ const d=new Date(),hh=String(d.getHours()).padStart(2,'0'),mm=String(d.getMinutes()).padStart(2,'0'),ss=String(d.getSeconds()).padStart(2,'0');
+ g.font='bold 150px system-ui';const tw=g.measureText(hh+':'+mm).width;g.fillStyle='#fff';g.fillText(hh+':'+mm,24,190);
+ g.font='bold 54px system-ui';g.fillStyle='#2aa8ff';g.fillText(ss,24+tw+10,190);
+ const ds=d.toLocaleDateString('it-IT',{weekday:'long',day:'numeric',month:'long'});g.font='36px system-ui';g.fillStyle='#bfe8ff';g.fillText(ds.charAt(0).toUpperCase()+ds.slice(1),26,250);
+ g.font='22px system-ui';g.fillStyle='#6fb8e8';g.fillText(String(status).slice(0,40),26,300);
+ g.strokeStyle='rgba(42,168,255,.5)';g.lineWidth=2;g.beginPath();g.moveTo(590,60);g.lineTo(590,H-30);g.stroke();
+ if(wx.d){const w=wx.d,[desc,k]=WD[w.c]||['—','cloud'];wicon(g,k,662,150,1.5);g.fillStyle='#fff';g.font='bold 96px system-ui';g.fillText(Math.round(w.t)+'°',736,175);
+  g.font='32px system-ui';g.fillStyle='#bfe8ff';g.fillText(desc,610,238);g.font='24px system-ui';g.fillStyle='#6fb8e8';
+  g.fillText('Percepita '+Math.round(w.a)+'°  ·  Vento '+Math.round(w.w)+' km/h',610,276);g.fillText('Min '+Math.round(w.mn)+'°  Max '+Math.round(w.mx)+'°  ·  Pioggia '+(w.pp==null?'–':w.pp+'%'),610,308);
+  g.textAlign='right';g.fillText(w.n,W-24,34);g.textAlign='left'}
+ else{g.font='30px system-ui';g.fillStyle='#bfe8ff';g.fillText(wx.err||'Carico il meteo…',610,170)}
+ htex.needsUpdate=true}
+function toggleHud(){hudOn=!hudOn;
+ if(hudOn){hudSnap=true;hudT=0;hudDraw();loadWeather();fanOn();setTimeout(()=>robot('Interfaccia attivata'),450);setStatus('Interfaccia attivata.')}
+ else{fanOff();setTimeout(()=>robot('Interfaccia disattivata'),350);setStatus('Interfaccia disattivata.')}}
+// pulsante al polso sinistro: compare guardando il polso, si preme toccandolo con l'indice dell'altra mano
+const wb=new THREE.Group();wb.visible=false;scene.add(wb);
+{const col=0x2aa8ff,mt=(c,o)=>new THREE.MeshBasicMaterial({color:c,transparent:true,opacity:o,side:THREE.DoubleSide});
+ const dk=new THREE.Mesh(new THREE.CircleGeometry(.02,32),mt(col,.22));dk.name='dk';wb.add(dk);
+ wb.add(new THREE.Mesh(new THREE.RingGeometry(.019,.022,32),mt(col,1)));
+ const ic=new THREE.Mesh(new THREE.RingGeometry(.007,.0095,6),mt(0xcfefff,1));ic.name='ic';wb.add(ic);
+ const pr=new THREE.Mesh(new THREE.RingGeometry(.022,.0235,32),mt(col,.6));pr.name='pr';wb.add(pr)}
+let wbCool=0;const wv=new THREE.Vector3(),wv2=new THREE.Vector3(),wM=new THREE.Matrix4(),wS=new THREE.Vector3(),wD=new THREE.Vector3(),hq=new THREE.Quaternion(),ho=new THREE.Vector3(),ht=new THREE.Vector3();
+function wristStep(dd,xr){wbCool-=dd;if(!xr){wb.visible=false;return}
+ const WH=hands.find(H=>H.hand=='left')||hands[0],OH=hands.find(H=>H!==WH),fm=WH&&WH.fm;
+ if(!fm||!WH.ok){wb.visible=false;return}
+ wv.copy(fm.w).addScaledVector(fm.f,-.025);wv2.copy(cp).sub(wv).normalize();
+ const dt=fm.d.dot(wv2),sg=dt>=0?1:-1;if(Math.abs(dt)<.45){wb.visible=false;return}
+ wb.visible=true;wb.position.copy(wv).addScaledVector(fm.d,sg*.04);
+ wS.copy(fm.s).multiplyScalar(sg);wD.copy(fm.d).multiplyScalar(sg);wM.makeBasis(wS,fm.f,wD);wb.quaternion.setFromRotationMatrix(wM);
+ const pr=wb.getObjectByName('pr'),dk=wb.getObjectByName('dk'),ic=wb.getObjectByName('ic');pr.scale.setScalar(1+.12*Math.sin(hudPh*4));ic.material.color.setHex(hudOn?0x00ffd5:0xcfefff);
+ let near=9;const j=OH&&OH.h.joints['index-finger-tip'];if(j&&j.visible)near=j.position.distanceTo(wb.position);
+ dk.material.opacity=near<.07?.5:.22;
+ if(near<.026&&wbCool<=0){wbCool=1.3;toggleHud()}}
+function hudStep(dd,xr){hudPh+=dd;wristStep(dd,xr);
+ const goal=hudOn?1:0;hudA+=(goal-hudA)*Math.min(1,dd*7);if(Math.abs(goal-hudA)<.01)hudA=goal;
+ hud.visible=xr&&hudA>.01;if(!hud.visible)return;
+ renderer.xr.getCamera().getWorldQuaternion(hq);ho.set(-.27,.18,-.78).applyQuaternion(hq);ht.copy(cp).add(ho);
+ if(hudSnap){hud.position.copy(ht);hudSnap=false}else hud.position.lerp(ht,Math.min(1,dd*5));
+ hud.lookAt(cp);hm.material.opacity=hudA;hud.scale.set(1,.1+.9*hudA,1);hsl.position.y=Math.sin(hudPh*1.3)*.065;
+ hudT-=dd;if(hudT<=0){hudT=1;hudDraw();loadWeather()}}
+
+// ---- avviso che segue lo sguardo ----
+const tcv=document.createElement('canvas');tcv.width=1024;tcv.height=160;const tgx=tcv.getContext('2d'),ttex=new THREE.CanvasTexture(tcv);
+const tmesh=new THREE.Mesh(new THREE.PlaneGeometry(.44,.44*160/1024),new THREE.MeshBasicMaterial({map:ttex,transparent:true,opacity:0,depthTest:false,side:THREE.DoubleSide}));tmesh.renderOrder=999;tmesh.visible=false;scene.add(tmesh);
+let toastT=0,toastA=0,toastSnap=false;
+function toast(t,ms){const g=tgx;g.clearRect(0,0,1024,160);g.fillStyle='rgba(0,14,32,.9)';g.fillRect(0,0,1024,160);g.strokeStyle='#2aa8ff';g.lineWidth=5;g.strokeRect(3,3,1018,154);g.fillStyle='#2aa8ff';g.fillRect(3,3,70,9);g.fillRect(951,148,70,9);
+ g.fillStyle='#fff';g.textAlign='center';g.font='bold 46px system-ui';let L=wrap(g,t,940);if(L.length>2){g.font='bold 34px system-ui';L=wrap(g,t,940)}L=L.slice(0,3);
+ const y0=L.length==1?96:L.length==2?70:52,st=L.length==3?44:56;L.forEach((s,i)=>g.fillText(s,512,y0+i*st));g.textAlign='left';
+ ttex.needsUpdate=true;toastT=(ms||2800)/1000;toastA=0;toastSnap=true;tmesh.visible=true}
+function toastStep(dd,xr){if(!xr||toastT<=0){tmesh.visible=false;return}toastT-=dd;toastA=Math.min(1,toastA+dd*8);
+ renderer.xr.getCamera().getWorldQuaternion(hq);ho.set(0,-.17,-.62).applyQuaternion(hq);ht.copy(cp).add(ho);
+ if(toastSnap){tmesh.position.copy(ht);toastSnap=false}else tmesh.position.lerp(ht,Math.min(1,dd*8));
+ tmesh.lookAt(cp);tmesh.material.opacity=Math.min(toastA,toastT*4,1)}
+
+let T=0,placed=false,fr=0,lt=performance.now(),ls=0,lv='',tickErr=false;
+renderer.setAnimationLoop(()=>{T+=.016;brain.rotation.y+=.004;brain.scale.setScalar(status.startsWith('Penso')?1+.1*Math.sin(T*8):1);
+ if(renderer.xr.isPresenting){renderer.xr.getCamera().getWorldPosition(cp);if(!placed&&++fr>10){place();placed=true}updHands()}else cp.copy(camera.position);
+ for(const q of btns){q.pu=Math.max(0,q.pu-.016);const tg=(q.hv?1.18:1)+q.pu*1.2;q.s+=(tg-q.s)*.3;q.b.scale.setScalar(q.s);q.b.material.color.setHex(q.hv?0xffffff:0xb0d8ff)}
+ for(const p of panels){const u=p.userData;p.position.lerp(u.tp,.3);p.lookAt(cp);p.scale.setScalar(THREE.MathUtils.lerp(p.scale.x,(u.hv||u.held?1.09:1)*u.base,.2))}
+ const sp=/^(Penso|Trascrivo)/.test(status)?3:1;rings.forEach((r,i)=>{r.rotation.x+=.006*sp*(i+1);r.rotation.y+=.004*sp});core.rotation.y+=.02*sp;core.rotation.x+=.013*sp;orb.rotation.y-=.003*sp;
+ const nw=performance.now(),dd=(nw-lt)/1000;lt=nw;if(window.JV)for(const f of JV.tick){try{f(dd,renderer.xr.isPresenting)}catch(e){if(!tickErr){tickErr=true;setStatus('Errore: '+e.message);toast('Errore: '+e.message,6000)}}}hudStep(dd,renderer.xr.isPresenting);toastStep(dd,renderer.xr.isPresenting);if(game.on){game.t-=dd;if(game.t<=0)endGame();else if(Math.ceil(game.t)!==ls){ls=Math.ceil(game.t);drawB()}}
+ renderer.render(scene,camera)});
+
+window.JV={scene,renderer,hands,cp,ff,rr,bench,bP,face,setStatus,speak:(t,r)=>speak(t,r),tick:[],lock:false,hand:()=>STN[hs]+' / '+CN[hc],hsv:()=>hs,palc:()=>PAL[hc],kbOpen:()=>kbOn,toast,setStyle:n=>{hs=n;SS('jv_hs',hs);paintHands();drawB()}};
+import('./armatura-v6.js').then(m=>m.init(window.JV)).catch(e=>{console.log('armatura non caricata',e);setStatus('Armatura non caricata: '+(e&&e.message||e));toast('Armatura non caricata. Carichi anche armatura-v6.js su GitHub.',6000)});
+drawChat();drawSt();saveMem();drawB();paintHands();
+if(navigator.xr){document.body.appendChild(ARButton.createButton(renderer,{requiredFeatures:['local-floor'],optionalFeatures:['hand-tracking']}));$('msg').textContent='Inserisca la chiave, poi prema il pulsante in basso per entrare.'}
+else $('msg').textContent='Apra la pagina dal Browser del Meta Quest.';
+renderer.xr.addEventListener('sessionstart',()=>{placed=false;fr=0;hac();unlockAudio();if(LI.on)listenStart();$('info').style.display='none';$('cv').style.display='block'});
+renderer.xr.addEventListener('sessionend',()=>{listenStop();$('info').style.display='block';$('cv').style.display='none'});
+addEventListener('resize',()=>{camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight)});
+</script></body></html>
